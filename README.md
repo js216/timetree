@@ -66,6 +66,15 @@ The log file will contain the timestamps and the typed info:
     1752278578 ]
     1752278579 ]
 
+A command can end in `@HH:MM` to record it at that time instead of now, for
+example to close a task you forgot to close:
+
+          ]@16:30                              2025-07-11 16:30
+
+The date is that of the previous entry in the log, or the next day if the time
+would otherwise come before it. Times in the future are refused. The suffix is
+not stored in the log.
+
 If only a closing bracket is typed in the entire session, then timetree will
 print all sessions, and an overall summary at the end.
 

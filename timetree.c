@@ -17,7 +17,8 @@
 
 static char line[MAX_LINE];
 static int level;
-static time_t now;
+static time_t now;       // time of the entry being entered
+static time_t last_time; // time of the last entry in the log, or 0
 static struct termios saved_tio;
 static int raw_mode;
 
@@ -64,6 +65,9 @@ static void open_log(const char *fname)
    long pos        = ftell(fd);
    while (fgets(line, sizeof(line), fd)) {
       unsigned char *p = (unsigned char *)line;
+      long t           = strtol(line, NULL, 10);
+      if (t > 0)
+         last_time = (time_t)t;
       while (isspace(*p) || isdigit(*p))
          p++;
       if (*p == '[') {
@@ -145,9 +149,9 @@ static void enter_raw_mode(void)
 }
 
 /* Read a command line from the terminal, echoing it ourselves, and refuse
- * input past max_cols screen columns. On Enter, the timestamp is printed at
- * TIME_COL on the same line. */
-static void read_tty_line(int max_cols)
+ * input past max_cols screen columns. Returns the number of columns typed;
+ * the cursor is left at the end of the input. */
+static int read_tty_line(int max_cols)
 {
    int len = 0, cols = 0;
 
@@ -208,26 +212,93 @@ static void read_tty_line(int max_cols)
 
    line[len++] = '\n';
    line[len]   = '\0';
-
-   now = time(NULL);
-   print_time(TIME_COL - max_cols - 1 + cols, now);
-   fflush(stdout);
+   return cols;
 }
 
-static void read_cmd_line(void)
+/* If the command ends in "@HH:MM", strip that off and set now to that time.
+ * The date is that of the last log entry, or the next day if the time would
+ * otherwise come before that entry. Returns an error message, or NULL. */
+static const char *apply_time_suffix(void)
+{
+   static char err[80];
+   char *end = line + strcspn(line, "\r\n");
+   char *at  = strrchr(line, '@');
+   if (!at)
+      return NULL;
+
+   // must be exactly @H:MM or @HH:MM at the end of the line
+   char *p = at + 1;
+   int ndig = 0;
+   while (p < end && isdigit((unsigned char)*p) && ndig < 3)
+      p++, ndig++;
+   if (ndig < 1 || ndig > 2 || p + 3 != end || p[0] != ':' ||
+       !isdigit((unsigned char)p[1]) || !isdigit((unsigned char)p[2]))
+      return NULL;
+
+   int hour = atoi(at + 1), min = atoi(p + 1);
+   if (hour > 23 || min > 59) {
+      snprintf(err, sizeof(err), "Invalid time %.*s", (int)(end - at - 1),
+               at + 1);
+      return err;
+   }
+
+   time_t base = last_time ? last_time : now;
+   struct tm tm;
+   time_t t = 0;
+   for (int day = 0; day < 2; day++) {
+      tm          = *localtime(&base);
+      tm.tm_mday += day;
+      tm.tm_hour  = hour;
+      tm.tm_min   = min;
+      tm.tm_sec   = 0;
+      tm.tm_isdst = -1;
+      t           = mktime(&tm);
+      if (t >= base)
+         break;
+   }
+   if (t > now) {
+      char ts[TIME_LEN + 1];
+      strftime(ts, sizeof(ts), TIME_FMT, localtime(&t));
+      snprintf(err, sizeof(err), "%s is in the future", ts);
+      return err;
+   }
+   now = t;
+
+   // drop the suffix and any spaces before it from the logged command
+   while (at > line && at[-1] == ' ')
+      at--;
+   strcpy(at, "\n");
+   return NULL;
+}
+
+/* Read one command into line and set now to its time. Returns 0 if the
+ * command was rejected and has to be entered again. */
+static int read_cmd_line(void)
 {
    // indentation, then the input, then at least one space before the time
    int max_cols = TIME_COL - 3 * level - 1;
+   int col      = 3 * level;
 
    if (raw_mode) {
-      read_tty_line(max_cols);
-      return;
-   }
-
-   if (!fgets(line, sizeof(line), stdin)) {
+      col += read_tty_line(max_cols);
+   } else if (!fgets(line, sizeof(line), stdin)) {
       exit(0);
    }
-   now = time(NULL);
+
+   now             = time(NULL);
+   const char *err = apply_time_suffix();
+   if (err) {
+      if (raw_mode)
+         printf("\n");
+      ERROR("%s", err);
+      return 0;
+   }
+
+   if (raw_mode) {
+      print_time(col, now);
+      fflush(stdout);
+   }
+   return 1;
 }
 
 static void parse_cmd_line(char *fname)
@@ -289,9 +360,11 @@ int main(int argc, char **argv)
 
    while (1) {
       print_indentation();
-      read_cmd_line();
+      if (!read_cmd_line())
+         continue;
       parse_cmd_line(argv[1]);
       write_log(argv[1]);
+      last_time = now;
       if (level == 0) {
          print_summary(argv[1], 1);
          exit(0);
