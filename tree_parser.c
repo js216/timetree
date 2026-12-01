@@ -178,14 +178,34 @@ char *safe_strdup(const char *str)
    return copy;
 }
 
-/* Helper function to format duration as hh:mm:ss */
+/* Helper function to format duration as hh:mm:ss, or Nd hh:mm:ss */
 void format_duration(long duration_seconds, char *buffer, int buffer_size)
 {
-   int hours   = duration_seconds / 3600;
+   long days   = duration_seconds / 86400;
+   int hours   = (duration_seconds % 86400) / 3600;
    int minutes = (duration_seconds % 3600) / 60;
    int seconds = duration_seconds % 60;
 
-   snprintf(buffer, buffer_size, "%02d:%02d:%02d", hours, minutes, seconds);
+   if (days > 0)
+      snprintf(buffer, buffer_size, "%ldd %02d:%02d:%02d", days, hours,
+               minutes, seconds);
+   else
+      snprintf(buffer, buffer_size, "%02d:%02d:%02d", hours, minutes,
+               seconds);
+}
+
+static int duration_width = 8;
+
+/* Longest duration anywhere in the tree */
+static long max_duration(TreeNode *node)
+{
+   long max = node->duration;
+   for (int i = 0; i < node->child_count; i++) {
+      long d = max_duration(node->children[i]);
+      if (d > max)
+         max = d;
+   }
+   return max;
 }
 
 /* Print tree structure with duration on left, tree-style on right */
@@ -200,6 +220,10 @@ void print_tree(TreeNode *node, int show_timestamp)
       strftime(timebuf, sizeof(timebuf), "%Y-%m-%d %H:%M:%S", tm_info);
       printf("%s\n=======================\n", timebuf);
    }
+
+   char buf[32];
+   format_duration(max_duration(node), buf, sizeof(buf));
+   duration_width = strlen(buf);
 
    int parent_has_more[MAX_TREE_DEPTH] = {0};
    print_tree_helper(node, 0, 1, 1, parent_has_more);
@@ -216,9 +240,9 @@ void print_tree_helper(TreeNode *node, int depth, int is_last, int is_root,
     return;
 }
 
-   char duration_str[16];
+   char duration_str[32];
    format_duration(node->duration, duration_str, sizeof(duration_str));
-   printf("%8s ", duration_str);
+   printf("%*s ", duration_width, duration_str);
 
    if (!is_root) {
       for (int i = 0; i < depth - 1; i++) {
@@ -486,21 +510,36 @@ int parse_file(Parser *parser, const char *filename, TreeList *tree_list)
    return 1;
 }
 
-void merge_tree_into(TreeNode *dest, TreeNode *src)
+/* Find the child of parent with the given label, creating it if needed */
+static TreeNode *get_child(TreeNode *parent, const char *label)
 {
-   for (int i = 0; i < src->child_count; i++) {
-      TreeNode *src_child = src->children[i];
-      TreeNode *existing  = find_child_with_label(dest, src_child->label);
+   TreeNode *child = find_child_with_label(parent, label);
+   if (!child) {
+      child = create_node(0, label);
+      add_child(parent, child);
+   }
+   return child;
+}
 
-      if (existing) {
-         merge_tree_into(existing, src_child);
-      } else {
-         TreeNode *copy = create_node(src_child->start_time, src_child->label);
-         copy->duration = src_child->duration;  // leaf duration, 0 if not leaf
-         copy->is_leaf  = src_child->is_leaf;
-         add_child(dest, copy);
-         merge_tree_into(copy, src_child);
-      }
+/* Add the time recorded directly on leaves of src to the matching nodes
+ * under dest. The totals of inner nodes are computed afterwards. */
+static void merge_tree_into(TreeNode *dest, TreeNode *src)
+{
+   if (src->child_count == 0)
+      dest->duration += src->duration;
+
+   for (int i = 0; i < src->child_count; i++)
+      merge_tree_into(get_child(dest, src->children[i]->label),
+                      src->children[i]);
+}
+
+/* Make each node's duration its own time plus that of all its children */
+static void sum_durations(TreeNode *node)
+{
+   node->is_leaf = node->child_count == 0;
+   for (int i = 0; i < node->child_count; i++) {
+      sum_durations(node->children[i]);
+      node->duration += node->children[i]->duration;
    }
 }
 
@@ -509,24 +548,13 @@ TreeNode *merge_all_roots(TreeList *tree_list)
    TreeNode *summary = create_node(0, "(summary)");
 
    for (int i = 0; i < tree_list->count; i++) {
-      TreeNode *tree     = tree_list->trees[i];
-      TreeNode *existing = find_child_with_label(summary, tree->label);
-
-      if (existing) {
-         merge_tree_into(existing, tree);
-      } else {
-         TreeNode *copy = create_node(tree->start_time, tree->label);
-         copy->duration = tree->duration;  // leaf duration
-         copy->is_leaf  = tree->is_leaf;
-         add_child(summary, copy);
-         merge_tree_into(copy, tree);
-      }
+      TreeNode *tree = tree_list->trees[i];
+      merge_tree_into(get_child(summary, tree->label), tree);
    }
 
-   calculate_duration(summary);  // recursively sums children durations bottom-up
+   sum_durations(summary);
    return summary;
 }
-
 
 int compare_children(const void *a, const void *b)
 {
@@ -572,13 +600,6 @@ void print_summary(char *fname, int last_only)
       if (tree_list.count == 1) {
          print_tree(tree_list.trees[0], 1);
       } else {
-         for (int i = 0; i < tree_list.count; i++) {
-            printf("\n");
-            print_tree(tree_list.trees[i], 1);
-         }
-
-         printf("\nSummary of all trees:\n");
-         printf("=======================\n");
          TreeNode *summary = merge_all_roots(&tree_list);
          sort_tree_children(summary);
          print_tree(summary, 0);
