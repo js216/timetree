@@ -21,6 +21,36 @@ static time_t now;
 static struct termios saved_tio;
 static int raw_mode;
 
+static int is_utf8_cont(int c)
+{
+   return (c & 0xC0) == 0x80;
+}
+
+/* Print spaces from column col up to TIME_COL (at least one), then the
+ * timestamp t, ending the line. */
+static void print_time(int col, time_t t)
+{
+   char ts[TIME_LEN + 1];
+   strftime(ts, sizeof(ts), TIME_FMT, localtime(&t));
+   int pad = TIME_COL - col;
+   printf("%*s%s\n", pad > 0 ? pad : 1, "", ts);
+}
+
+/* Print a log line as it looked when it was typed: indentation, command,
+ * and the timestamp in its column. */
+static void print_log_line(int lvl, const char *cmd, time_t t)
+{
+   int col = 0;
+   for (int i = 0; i < lvl; i++, col += 3)
+      printf("   ");
+   for (const char *p = cmd; *p && *p != '\n' && *p != '\r'; p++) {
+      putchar(*p);
+      if (!is_utf8_cont((unsigned char)*p))
+         col++;
+   }
+   print_time(col, t);
+}
+
 static void open_log(const char *fname)
 {
    FILE *fd = fopen(fname, "r");
@@ -29,12 +59,16 @@ static void open_log(const char *fname)
       return;
    }
 
-   // determine current level
+   // determine current level, and where the still-open group starts
+   long open_start = 0;
+   long pos        = ftell(fd);
    while (fgets(line, sizeof(line), fd)) {
       unsigned char *p = (unsigned char *)line;
       while (isspace(*p) || isdigit(*p))
          p++;
       if (*p == '[') {
+         if (level == 0)
+            open_start = pos;
          level++;
       } else if (*p == ']') {
          if (level < 0) {
@@ -43,6 +77,26 @@ static void open_log(const char *fname)
          }
          level--;
       }
+      pos = ftell(fd);
+   }
+
+   // print out the unclosed group in full
+   if (level > 0 && fseek(fd, open_start, SEEK_SET) == 0) {
+      int lvl = 0;
+      while (fgets(line, sizeof(line), fd)) {
+         char *p  = line;
+         time_t t = (time_t)strtol(p, &p, 10);
+         while (isspace((unsigned char)*p))
+            p++;
+         if (*p == '[') {
+            print_log_line(lvl, p, t);
+            lvl++;
+         } else if (*p == ']') {
+            print_log_line(lvl, p, t);
+            lvl--;
+         }
+      }
+      fflush(stdout);
    }
 
    fclose(fd);
@@ -90,17 +144,14 @@ static void enter_raw_mode(void)
    raw_mode = 1;
 }
 
-static int is_utf8_cont(int c)
-{
-   return (c & 0xC0) == 0x80;
-}
-
 /* Read a command line from the terminal, echoing it ourselves, and refuse
  * input past max_cols screen columns. On Enter, the timestamp is printed at
  * TIME_COL on the same line. */
 static void read_tty_line(int max_cols)
 {
    int len = 0, cols = 0;
+
+   fflush(stdout); // show the indentation before waiting for input
 
    while (1) {
       unsigned char c;
@@ -159,9 +210,7 @@ static void read_tty_line(int max_cols)
    line[len]   = '\0';
 
    now = time(NULL);
-   char ts[TIME_LEN + 1];
-   strftime(ts, sizeof(ts), TIME_FMT, localtime(&now));
-   printf("%*s%s\n", max_cols - cols + 1, "", ts);
+   print_time(TIME_COL - max_cols - 1 + cols, now);
    fflush(stdout);
 }
 
