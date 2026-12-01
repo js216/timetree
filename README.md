@@ -25,19 +25,22 @@ command line, which is thereupon appended to the log file together with a
 timestamp. When the last open bracket is closed, the program will print out a
 session summary.
 
-In the following timetree session, the indentation is supplied by the program,
-while the user typed all the visible characters:
+In the following timetree session, the indentation and the timestamps are
+supplied by the program, while the user typed all the other characters:
 
-    [
-       [t1
-          ]
-       [t2
-          [t2.1
-             ]
-          ]
-       [t3
-          ]
-       ]
+    [                                           2025-07-11 17:02
+       [t1                                      2025-07-11 17:02
+          ]                                     2025-07-11 17:02
+       [t2                                      2025-07-11 17:02
+          [t2.1                                 2025-07-11 17:02
+             ]                                  2025-07-11 17:02
+          ]                                     2025-07-11 17:02
+       [t3                                      2025-07-11 17:02
+          ]                                     2025-07-11 17:02
+       ]                                        2025-07-11 17:02
+
+Each line is at most `LINE_WIDTH` (60) columns wide, so the timestamps line up
+in one column; the program refuses input that would not fit.
 
 When the last closing bracket is typed, the program will print a session
 summary showing the individual task durations:
