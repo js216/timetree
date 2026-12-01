@@ -1,4 +1,5 @@
 timetree: timetree.c timetree.h tree_parser.c
+	rm -f $@
 	$(CC) $^ -o $@
 
 clean:
