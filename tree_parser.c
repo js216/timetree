@@ -326,7 +326,6 @@ void skip_whitespace(const char **ptr)
 /* Parse Unix timestamp from string */
 int parse_timestamp(const char **ptr, time_t *timestamp)
 {
-   const char *start = *ptr;
    char *end;
 
    skip_whitespace(ptr);
@@ -414,7 +413,7 @@ int parse_line(Parser *parser, const char *line)
    }
 
    if (bracket == '[') {
-      int label_len  = parse_label(&ptr, label, MAX_LABEL);
+      parse_label(&ptr, label, MAX_LABEL);
       TreeNode *node = create_node(timestamp, label);
 
       if (parser->root == NULL) {
