@@ -19,6 +19,15 @@ static char line[MAX_LINE];
 static int level;
 static time_t now;       // time of the entry being entered
 static time_t last_time; // time of the last entry in the log, or 0
+
+// Categories are identified by their path of labels from the root, each
+// label preceded by PATH_SEP. path holds the path of the open task.
+#define PATH_SEP '\x1f'
+static char path[MAX_TREE_DEPTH * MAX_LABEL + 1];
+static int path_end[MAX_TREE_DEPTH + 1]; // length of path at each depth
+static int path_depth;
+static char **known; // every category seen so far
+static int known_count, known_cap;
 static struct termios saved_tio;
 static int raw_mode;
 
@@ -27,19 +36,65 @@ static int is_utf8_cont(int c)
    return (c & 0xC0) == 0x80;
 }
 
+/* Track the open task through a command ('[' or ']' and what follows).
+ * Returns 1 if the command opens a category never seen before. */
+static int note_command(const char *cmd)
+{
+   if (*cmd == ']') {
+      if (path_depth > 0)
+         path_depth--;
+      return 0;
+   }
+   if (*cmd != '[' || path_depth >= MAX_TREE_DEPTH)
+      return 0;
+
+   // the label, trimmed as the summary trims it
+   const char *s = cmd + 1;
+   while (*s == ' ' || *s == '\t')
+      s++;
+   int n = strcspn(s, "\r\n");
+   while (n > 0 && isspace((unsigned char)s[n - 1]))
+      n--;
+   if (n > MAX_LABEL - 2)
+      n = MAX_LABEL - 2;
+
+   char *p = path + path_end[path_depth];
+   *p++    = PATH_SEP;
+   memcpy(p, s, n);
+   p[n]                   = '\0';
+   path_end[path_depth + 1] = path_end[path_depth] + 1 + n;
+   path_depth++;
+
+   for (int i = 0; i < known_count; i++)
+      if (strcmp(known[i], path) == 0)
+         return 0;
+
+   if (known_count >= known_cap) {
+      known_cap = known_cap ? 2 * known_cap : 64;
+      known     = realloc(known, known_cap * sizeof(*known));
+   }
+   if (!known || !(known[known_count] = strdup(path))) {
+      ERROR("Memory allocation failed");
+      exit(1);
+   }
+   known_count++;
+   return 1;
+}
+
 /* Print spaces from column col up to TIME_COL (at least one), then the
- * timestamp t, ending the line. */
-static void print_time(int col, time_t t)
+ * timestamp t, and NEW if the line opened a new category, ending the line. */
+static void print_time(int col, time_t t, int is_new)
 {
    char ts[TIME_LEN + 1];
    strftime(ts, sizeof(ts), TIME_FMT, localtime(&t));
    int pad = TIME_COL - col;
-   printf("%*s%s\n", pad > 0 ? pad : 1, "", ts);
+   printf("%*s%s%s\n", pad > 0 ? pad : 1, "", ts,
+          is_new ? " \033[32mNEW\033[0m" : "");
 }
 
 /* Print a log line as it looked when it was typed: indentation, command,
  * and the timestamp in its column. */
-static void print_log_line(int lvl, const char *cmd, time_t t)
+static void print_log_line(int lvl, const char *cmd, time_t t, int is_new)
 {
    int col = 0;
    for (int i = 0; i < lvl; i++, col += 3)
@@ -49,7 +104,7 @@ static void print_log_line(int lvl, const char *cmd, time_t t)
       if (!is_utf8_cont((unsigned char)*p))
          col++;
    }
-   print_time(col, t);
+   print_time(col, t, is_new);
 }
 
 static void open_log(const char *fname)
@@ -84,24 +139,29 @@ static void open_log(const char *fname)
       pos = ftell(fd);
    }
 
-   // print out the unclosed group in full
-   if (level > 0 && fseek(fd, open_start, SEEK_SET) == 0) {
-      int lvl = 0;
-      while (fgets(line, sizeof(line), fd)) {
-         char *p  = line;
-         time_t t = (time_t)strtol(p, &p, 10);
-         while (isspace((unsigned char)*p))
-            p++;
+   // go through the log again to learn which categories exist, and print
+   // out the unclosed group in full
+   rewind(fd);
+   int lvl = 0;
+   pos     = 0;
+   while (fgets(line, sizeof(line), fd)) {
+      char *p  = line;
+      time_t t = (time_t)strtol(p, &p, 10);
+      while (isspace((unsigned char)*p))
+         p++;
+      int is_new = note_command(p);
+      if (level > 0 && pos >= open_start) {
          if (*p == '[') {
-            print_log_line(lvl, p, t);
+            print_log_line(lvl, p, t, is_new);
             lvl++;
          } else if (*p == ']') {
-            print_log_line(lvl, p, t);
+            print_log_line(lvl, p, t, 0);
             lvl--;
          }
       }
-      fflush(stdout);
+      pos = ftell(fd);
    }
+   fflush(stdout);
 
    fclose(fd);
 }
@@ -294,8 +354,9 @@ static int read_cmd_line(void)
       return 0;
    }
 
+   int is_new = note_command(line);
    if (raw_mode) {
-      print_time(col, now);
+      print_time(col, now, is_new);
       fflush(stdout);
    }
    return 1;

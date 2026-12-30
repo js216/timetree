@@ -66,6 +66,11 @@ The log file will contain the timestamps and the typed info:
     1752278578 ]
     1752278579 ]
 
+When a task opens a category that the log has never had before (the same
+label under the same parent), `NEW` is printed in green after the timestamp:
+
+          [t2.2                                2025-07-11 17:03 NEW
+
 A command can end in `@HH:MM` to record it at that time instead of now, for
 example to close a task you forgot to close:
 
